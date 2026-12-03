@@ -26,7 +26,34 @@ jobs:
 
 The calling job must grant `id-token: write`, otherwise the publish job cannot request an OIDC token.
 
-## PyPI trusted publisher setup
+## Publishing setup
+
+Publishing needs two things: a GitHub environment that controls which refs can publish, and a PyPI
+trusted publisher that trusts that environment.
+
+### 1. GitHub environment
+
+PyPI's trusted publisher cannot restrict branches or tags (unlike AWS or GCP OIDC trust policies,
+there is no `sub` condition). The environment's deployment rules are what limit publishing to the
+right refs. Without them, any branch able to run the calling workflow, including one with an edited
+workflow, could publish.
+
+In the repository, go to *Settings → Environments → New environment*, name it `pypi` (or the value of
+`publish_environment`) and configure:
+
+| Setting | Value |
+| --- | --- |
+| Deployment branches and tags | *Selected branches and tags*, with a **branch** rule `main` (preview releases, or the value of `publish_preview_releases_branch_name`) and a **tag** rule `v*` (releases) |
+| Required reviewers | We recommend to leave it off |
+| Prevent self-review | Only relevant with required reviewers |
+| Wait timer | Off |
+| Allow administrators to bypass configured protection rules | Off, so the rules also apply to admins |
+| Environment secrets and variables | None; OIDC needs no secrets |
+
+If the environment does not exist, GitHub creates it on the first run **with no rules**, so create
+and configure it before the first publish.
+
+### 2. PyPI trusted publisher
 
 On PyPI, open the project's *Publishing* settings (or *Your projects → Publishing* to add a pending
 publisher for a project that does not exist yet) and add a GitHub publisher:
@@ -39,8 +66,8 @@ publisher for a project that does not exist yet) and add a GitHub publisher:
 | Workflow name | the **calling** workflow file in that repository, e.g. `ci-cd.yaml` (not `python-package.yaml`) |
 | Environment name | `pypi` (or the `publish_environment` input) |
 
-Then create the environment in the repository under *Settings → Environments*, optionally
-restricted to protected branches and tags.
+Once the publisher is in place, remove any leftover `TWINE_USERNAME`, `TWINE_PASSWORD` or
+`PYPI_TOKEN` repository secrets, and revoke the old token on PyPI.
 
 ## Inputs
 
