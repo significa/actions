@@ -12,19 +12,41 @@ are no tokens or secrets.
 
 ## Usage
 
+PyPI [does not support trusted publishing from reusable
+workflows](https://docs.pypi.org/trusted-publishers/troubleshooting/#reusable-workflows-on-github),
+so this workflow only lints and builds. It uploads the distributions as an artifact, and the
+upload to PyPI runs in a job defined **in the calling workflow**:
+
 ```yaml
 jobs:
-  test-and-publish:
-    name: Test and publish
+  test-and-build:
+    name: Test and build
     uses: significa/actions/.github/workflows/python-package.yaml@main
-    permissions:
-      contents: read
-      id-token: write
     with:
       lint_command: make lint
+
+  publish:
+    name: Publish to PyPI
+    needs: test-and-build
+    if: needs.test-and-build.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write # PyPI trusted publishing (OIDC)
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.ref }}-pypi-publish
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.test-and-build.outputs.artifact_name }}
+          path: dist/
+
+      - uses: pypa/gh-action-pypi-publish@release/v1
 ```
 
-The calling job must grant `id-token: write`, otherwise the publish job cannot request an OIDC token.
+Copy the `publish` job as it is. Its `environment` must match the environment configured in the
+PyPI trusted publisher.
 
 ## Publishing setup
 
@@ -38,8 +60,8 @@ there is no `sub` condition). The environment's deployment rules are what limit 
 right refs. Without them, any branch able to run the calling workflow, including one with an edited
 workflow, could publish.
 
-In the repository, go to *Settings → Environments → New environment*, name it `pypi` (or the value of
-`publish_environment`) and configure:
+In the repository, go to *Settings → Environments → New environment*, name it `pypi` (the `environment` of
+the `publish` job) and configure:
 
 | Setting | Value |
 | --- | --- |
@@ -64,7 +86,7 @@ publisher for a project that does not exist yet) and add a GitHub publisher:
 | Owner | the GitHub organisation, e.g. `significa` |
 | Repository name | the repository calling this workflow |
 | Workflow name | the **calling** workflow file in that repository, e.g. `ci-cd.yaml` (not `python-package.yaml`) |
-| Environment name | `pypi` (or the `publish_environment` input) |
+| Environment name | `pypi` (the `environment` of the `publish` job) |
 
 Once the publisher is in place, remove any leftover `TWINE_USERNAME`, `TWINE_PASSWORD` or
 `PYPI_TOKEN` repository secrets, and revoke the old token on PyPI.
@@ -77,4 +99,10 @@ Once the publisher is in place, remove any leftover `TWINE_USERNAME`, `TWINE_PAS
 - `lint_command` (default: `ruff check` and `ruff format --check` through `poetry run`)
 - `publish_to_pip` (default `true`)
 - `publish_preview_releases_branch_name` (default `main`)
-- `publish_environment` (default `pypi`)
+- `artifact_name` (default `python-package-distributions`)
+
+## Outputs
+
+- `publish`: `'true'` when distributions were built for publishing.
+- `version`: the version the distributions were built with.
+- `artifact_name`: the artifact holding `dist/`.

@@ -46,13 +46,24 @@ on:
         default: main
         required: false
 
-      publish_environment:
-        description: |
-          GitHub Actions environment the publish job runs in. Must match the environment
-          configured in the PyPI trusted publisher.
+      artifact_name:
+        description: Name of the artifact holding the built distributions (dist/).
         type: string
-        default: pypi
+        default: python-package-distributions
         required: false
+
+    outputs:
+      publish:
+        description: |
+          'true' when distributions were built for publishing. PyPI trusted publishing does not
+          support reusable workflows, so the caller must publish them in its own job.
+        value: ${{ jobs.build.outputs.publish }}
+      version:
+        description: The version the distributions were built with.
+        value: ${{ jobs.build.outputs.version }}
+      artifact_name:
+        description: Name of the artifact holding the built distributions.
+        value: ${{ inputs.artifact_name }}
 
 jobs:
   lint:
@@ -78,17 +89,15 @@ jobs:
       - name: Lint
         run: ${{ inputs.lint_command }}
 
-  publish:
-    name: Publish
+  build:
+    name: Build
     if: inputs.publish_to_pip && ( github.event_name == 'release' || github.event_name == 'workflow_dispatch' || ( github.event_name == 'push' && inputs.publish_preview_releases_branch_name ))
-    concurrency:
-      group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-python-package-publish
-      cancel-in-progress: false
     runs-on: ubuntu-latest
-    environment: ${{ inputs.publish_environment }}
     permissions:
       contents: read
-      id-token: write # PyPI trusted publishing (OIDC)
+    outputs:
+      publish: ${{ steps.done.outputs.publish }}
+      version: ${{ steps.get_app_version.outputs.version }}
     needs:
       - lint
     steps:
@@ -124,5 +133,13 @@ jobs:
           poetry version "$VERSION"
           poetry build
 
-      - name: Publish to PyPI (trusted publishing)
-        uses: pypa/gh-action-pypi-publish@release/v1
+      - name: Upload distributions
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ inputs.artifact_name }}
+          path: dist/
+          if-no-files-found: error
+
+      - name: Mark for publishing
+        id: done
+        run: echo "publish=true" >> "$GITHUB_OUTPUT"
