@@ -9,22 +9,26 @@ on:
         required: false
         default: "3.11"
 
+      poetry_version:
+        description: Poetry version to install (ex. `2.3.3`). Defaults to the latest.
+        type: string
+        required: false
+        default: ""
+
       lint_command:
-        description: Lint command.
+        description: Lint command. Runs after the install command, inside the Poetry project.
         type: string
         required: false
         default: |
-          pip install -r requirements.dev.txt && \
-          pycodestyle . && \
-          flake8 . && \
-          isort . --check
+          poetry run ruff check . && \
+          poetry run ruff format --check .
 
       install_command:
-        description: Install dev dependencies command.
+        description: Install dependencies (including dev) command.
         type: string
         required: false
         default: |
-          python -m pip install -r requirements.dev.txt
+          poetry install
 
       publish_to_pip:
         description: True to publish to PIP.
@@ -35,18 +39,31 @@ on:
       publish_preview_releases_branch_name:
         description: |
           The branch name which should be used to publish dev release candidates.
-          Defaults to 'main' - means that all pushes to the main branches are published as dev 
+          Defaults to 'main' - means that all pushes to the main branches are published as dev
           release, tagged with `0.0.1-dev-GH_ACTIONS_RUN_BUMBER` (ex: `0.0.1-dev-42`)
           Set to `null` to prevent publishing dev preview releases.
         type: string
         default: main
         required: false
 
-    secrets:
-      TWINE_USERNAME:
+      artifact_name:
+        description: Name of the artifact holding the built distributions (dist/).
+        type: string
+        default: python-package-distributions
         required: false
-      TWINE_PASSWORD:
-        required: false
+
+    outputs:
+      publish:
+        description: |
+          'true' when distributions were built for publishing. PyPI trusted publishing does not
+          support reusable workflows, so the caller must publish them in its own job.
+        value: ${{ jobs.build.outputs.publish }}
+      version:
+        description: The version the distributions were built with.
+        value: ${{ jobs.build.outputs.version }}
+      artifact_name:
+        description: Name of the artifact holding the built distributions.
+        value: ${{ inputs.artifact_name }}
 
 jobs:
   lint:
@@ -58,10 +75,13 @@ jobs:
         with:
           fetch-depth: 1
 
+      - name: Install Poetry
+        run: pipx install "poetry${{ inputs.poetry_version && format('=={0}', inputs.poetry_version) || '' }}"
+
       - uses: actions/setup-python@v7
         with:
           python-version: ${{ inputs.python_version }}
-          cache: 'pip'
+          cache: 'poetry'
 
       - name: Install dependencies
         run: ${{ inputs.install_command }}
@@ -69,13 +89,15 @@ jobs:
       - name: Lint
         run: ${{ inputs.lint_command }}
 
-  publish:
-    name: Publish
+  build:
+    name: Build
     if: inputs.publish_to_pip && ( github.event_name == 'release' || github.event_name == 'workflow_dispatch' || ( github.event_name == 'push' && inputs.publish_preview_releases_branch_name ))
-    concurrency:
-      group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-python-package-publish
-      cancel-in-progress: false
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      publish: ${{ steps.done.outputs.publish }}
+      version: ${{ steps.get_app_version.outputs.version }}
     needs:
       - lint
     steps:
@@ -83,10 +105,12 @@ jobs:
         with:
           fetch-depth: 1
 
+      - name: Install Poetry
+        run: pipx install "poetry${{ inputs.poetry_version && format('=={0}', inputs.poetry_version) || '' }}"
+
       - uses: actions/setup-python@v7
         with:
           python-version: ${{ inputs.python_version }}
-          cache: 'pip'
 
       - name: Get app version
         id: get_app_version
@@ -101,19 +125,21 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
         env:
           IS_PRODUCTION: ${{ (github.event_name == 'release' || github.event_name == 'workflow_dispatch') && github.ref_type == 'tag' && startsWith(github.ref_name, 'v')}}
-  
-      - name: Install dependencies
-        env:
-          VERSION: ${{ steps.get_app_version.outputs.version }}
-        run: |
-          python -m pip install --upgrade pip
-          pip install setuptools wheel twine
 
-      - name: Build and publish
+      - name: Build
         env:
-          TWINE_USERNAME: ${{ secrets.TWINE_USERNAME || '__token__' }}
-          TWINE_PASSWORD: ${{ secrets.TWINE_PASSWORD }}
           VERSION: ${{ steps.get_app_version.outputs.version }}
         run: |
-          python setup.py sdist bdist_wheel
-          twine upload dist/*
+          poetry version "$VERSION"
+          poetry build
+
+      - name: Upload distributions
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ inputs.artifact_name }}
+          path: dist/
+          if-no-files-found: error
+
+      - name: Mark for publishing
+        id: done
+        run: echo "publish=true" >> "$GITHUB_OUTPUT"
